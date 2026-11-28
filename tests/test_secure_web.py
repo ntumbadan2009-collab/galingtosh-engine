@@ -23,7 +23,8 @@ def test_image_reencode_and_hash(tmp_path):
 def test_decoder_has_no_api_secrets(monkeypatch):
     monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY","secret")
     assert "SUPABASE_SERVICE_ROLE_KEY" not in decoder_env()
-    assert local_inputs(["-i","file.mp4"])==["-protocol_whitelist","file,pipe","-i","file.mp4"]
+    assert local_inputs(["-i","file.mp4"])==["-protocol_whitelist","file,pipe","-threads","1","-i","file.mp4"]
+    assert local_inputs(["-i","a.mp4","-i","b.mp4"])==["-protocol_whitelist","file,pipe","-threads","1","-i","a.mp4","-protocol_whitelist","file,pipe","-threads","1","-i","b.mp4"]
 
 def test_quarantine_and_host_gate(tmp_path,monkeypatch):
     monkeypatch.setenv("SECURE_WEB_MEDIA_ENABLED","false")

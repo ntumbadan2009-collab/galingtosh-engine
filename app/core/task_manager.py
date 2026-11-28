@@ -162,7 +162,10 @@ class TaskManager:
             media_warnings.extend(tts_warnings)
             if tts_warnings:
                 raise RenderError(" ".join(tts_warnings))
-            scene_tts_files, scene_tts_durations, scene_tts_warnings = await synthesize_scene_narrations(film, workdir)
+            checkpoints = SceneCheckpoints(
+                self.db, str(job["user_id"]), str(job["project_id"]), job_id
+            )
+            scene_tts_files, scene_tts_durations, scene_tts_warnings = await synthesize_scene_narrations(film, workdir, checkpoints)
             media_files.update(scene_tts_files)
             media_warnings.extend(scene_tts_warnings)
             if scene_tts_warnings:
@@ -223,11 +226,6 @@ class TaskManager:
             renderer = FilmRenderer(
                 max_seconds=self.settings.max_render_seconds,
                 max_output_mb=self.settings.max_output_mb,
-            )
-            # Durable artifacts are scoped to the authenticated job owner,
-            # project and job ID. They survive worker restarts and /tmp loss.
-            checkpoints = SceneCheckpoints(
-                self.db, str(job["user_id"]), str(job["project_id"]), job_id
             )
             result = await self._render_with_heartbeat(
                 job_id, renderer, film, media_files, output, checkpoints

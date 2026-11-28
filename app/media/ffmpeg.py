@@ -25,7 +25,7 @@ def local_inputs(args: list[str]) -> list[str]:
     out=[]
     for value in args:
         if value == "-i":
-            out += ["-protocol_whitelist","file,pipe"]
+            out += ["-protocol_whitelist","file,pipe", "-threads", "1"]
         out.append(value)
     return out
 

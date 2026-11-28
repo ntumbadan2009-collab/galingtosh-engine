@@ -64,8 +64,12 @@ async def test_render_resumes_after_engine_shutdown(tmp_path):
     checkpoints = InterruptedOnce(store)
     renderer = FilmRenderer(max_seconds=10, max_output_mb=10)
 
+    # Fresh TTS bytes must not invalidate visual checkpoint keys.
+    audio = tmp_path / "unreferenced-voice.mp3"
+    audio.write_bytes(b"first attempt audio")
     with pytest.raises(asyncio.CancelledError):
-        await renderer.render(film, {}, tmp_path / "interrupted.mp4", checkpoints=checkpoints)
+        await renderer.render(film, {"__generated_audio": audio}, tmp_path / "interrupted.mp4", checkpoints=checkpoints)
+    audio.write_bytes(b"different retry audio")
     assert checkpoints.injected
     assert any(key.endswith("/manifest.json") for bucket, key in store.items if bucket == "temp-assets")
 
@@ -78,7 +82,7 @@ async def test_render_resumes_after_engine_shutdown(tmp_path):
         return await original_black(destination, *args, **kwargs)
 
     fresh_renderer._black = record_black
-    result = await fresh_renderer.render(film, {}, tmp_path / "resumed.mp4", checkpoints=checkpoints)
+    result = await fresh_renderer.render(film, {"__generated_audio": audio}, tmp_path / "resumed.mp4", checkpoints=checkpoints)
     assert encoded == ["segment_0001.mp4"], "First scene should have been restored, not encoded again"
     assert result["duration_seconds"] >= 1.9
     assert (tmp_path / "resumed.mp4").stat().st_size > 100

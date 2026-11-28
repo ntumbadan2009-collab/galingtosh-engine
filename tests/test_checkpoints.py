@@ -121,3 +121,43 @@ async def test_checkpoint_does_not_overwrite_previous_scene(checkpoint,tmp_path)
     assert await checkpoint.save(0,sig,[{"name":"segment_0000.mp4","duration":1}],source)
     assert await checkpoint.restore(0,sig,work) is None
     assert (work/"segment_0000.mp4").read_bytes()==b"previous scene"
+
+
+@pytest.mark.asyncio
+async def test_voice_checkpoint_integrity_and_scope(checkpoint,tmp_path):
+    sig=fingerprint({"scene":"a","text":"narration","voice":"default"})
+    source=tmp_path/"source.mp3"
+    restored=tmp_path/"restored.mp3"
+    source.write_bytes(b"voice bytes")
+    assert await checkpoint.restore_voice(sig,restored) is None
+    assert await checkpoint.save_voice(sig,source,"edge-tts")
+    assert await checkpoint.restore_voice(sig,restored)=="edge-tts"
+    assert restored.read_bytes()==source.read_bytes()
+    assert await checkpoint.restore_voice(fingerprint({"scene":"a","text":"changed"}),tmp_path/"different.mp3") is None
+    checkpoint.db.objects[("temp-assets",checkpoint.voice_prefix(sig)+"/voice.bin")]=b"corrupt"
+    assert await checkpoint.restore_voice(sig,tmp_path/"corrupt.mp3") is None
+    assert not (tmp_path/"corrupt.mp3").exists()
+
+
+@pytest.mark.asyncio
+async def test_scene_tts_reuses_original_audio(checkpoint,tmp_path,monkeypatch):
+    from copy import deepcopy
+    from app.media import tts
+    calls=[]
+    async def synth(text,language,voice,destination,*args):
+        calls.append(text)
+        destination.write_bytes(b"first voice")
+        return 3.25,"edge-tts"
+    async def probe(path):
+        assert Path(path).read_bytes()==b"first voice"
+        return {"format":{"duration":"3.25"}}
+    monkeypatch.setattr(tts,"synthesize_text_with_provider",synth)
+    monkeypatch.setattr(tts,"probe_media",probe)
+    film={"scenes":[{"id":"s1","narration":{"text":"Bonjour"}}]}
+    a=tmp_path/"a";a.mkdir()
+    b=tmp_path/"b";b.mkdir()
+    first=await tts.synthesize_scene_narrations(deepcopy(film),a,checkpoint)
+    second=await tts.synthesize_scene_narrations(deepcopy(film),b,checkpoint)
+    assert first[1]==second[1]=={"s1":3.25}
+    assert first[2]==second[2]==[]
+    assert calls==["Bonjour"]

@@ -123,15 +123,16 @@ class FilmRenderer:
         segments: list[Path] = []
         segment_shot_ids: list[str | None] = []
         segment_durations: list[float] = []
-        # Includes final narration alignment and all render settings. Altered
-        # scenes, durations or film versions cannot reuse stale segment files.
-        # Bind cache reuse to actual source bytes, not just an unchanged URL.
+        # Scene video checkpoints depend only on their actual visual inputs.
+        # Fresh audio encodings must not invalidate already encoded video.
+        # Scene duration is included after measured narration alignment.
+        visual_refs = {shot.get("mediaRef") for scene in scenes for shot in scene.get("shots", []) if shot.get("mediaRef")}
         asset_hashes = {}
         if checkpoints is not None:
-            for ref, path in sorted(media_files.items()):
-                if path.is_file():
-                    asset_hashes[ref] = await asyncio.to_thread(sha256_file, path)
-        render_signature = fingerprint({"format": 3, "film": film, "resolution": [width, height], "fps": fps, "asset_hashes": asset_hashes})
+            for ref in sorted(visual_refs):
+                path = media_files.get(ref)
+                if path is not None and path.is_file():
+                    asset_hashes[ref] = {"sha256": await asyncio.to_thread(sha256_file, path), "suffix": path.suffix.lower()}
         try:
             _memory("render_start")
             subtitle_path = work / "captions.srt"
@@ -140,7 +141,6 @@ class FilmRenderer:
             completed_shots = 0
             for scene_index, scene in enumerate(scenes):
                 _memory(f"scene_{scene_index+1}_start")
-                scene_signature = fingerprint({"render": render_signature, "scene": scene_index})
                 scene_duration = float(scene.get("durationSec", 0))
                 shots = sorted(scene.get("shots", []), key=lambda x: x.get("order", 0))
                 # Some agent plans express each shot's intended length in
@@ -155,6 +155,15 @@ class FilmRenderer:
                         shot["outSec"] = round(min(scene_duration, cursor_for_shots + intended), 3)
                         cursor_for_shots = float(shot["outSec"])
                 if checkpoints is not None:
+                    refs = sorted({shot.get("mediaRef") for shot in shots if shot.get("mediaRef")})
+                    scene_signature = fingerprint({
+                        "format": 4, "scene": scene, "scene_index": scene_index,
+                        "segment_start": len(segments), "resolution": [width, height],
+                        "fps": fps, "caption_safe": has_subtitles, "editorial": editorial,
+                        "strict": (film.get("info") or {}).get("visualPolicy") == "strict",
+                        "visual_assets": {ref: {"source": asset_hashes.get(ref),
+                            "metadata": media_index.get(ref)} for ref in refs},
+                    })
                     previous = await checkpoints.restore(scene_index, scene_signature, work)
                     if previous:
                         for part in previous:
