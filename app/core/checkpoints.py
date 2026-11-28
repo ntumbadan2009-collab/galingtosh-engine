@@ -122,3 +122,49 @@ class SceneCheckpoints:
         except Exception:
             logger.exception("checkpoint save unavailable; scene remains encoded locally index=%s", index)
             return False
+
+
+    def voice_prefix(self, signature: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{64}", signature):
+            raise ValueError("Invalid voice checkpoint identifier")
+        return f"{self.base}/voices/v1/{signature}"
+
+    async def restore_voice(self, signature: str, destination: Path) -> str | None:
+        prefix = self.voice_prefix(signature)
+        try:
+            raw = await self.db.download_storage_bytes(self.bucket, prefix + "/manifest.json")
+            manifest = json.loads(raw)
+            size = manifest.get("size")
+            checksum = manifest.get("sha256")
+            provider = manifest.get("provider")
+            if (manifest.get("signature") != signature or provider not in {"edge-tts", "piper"} or
+                    type(size) is not int or not 0 < size <= MAX_SEGMENT_BYTES or
+                    not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum)):
+                return None
+            with tempfile.TemporaryDirectory(prefix="voice-restore-", dir=destination.parent) as tmp:
+                candidate = Path(tmp) / "voice.bin"
+                await self.db.download_storage_file(self.bucket, prefix + "/voice.bin", candidate, max_bytes=size)
+                if candidate.stat().st_size != size or sha256_file(candidate) != checksum:
+                    return None
+                os.replace(candidate, destination)
+            logger.info("restored narration checkpoint")
+            return provider
+        except Exception as exc:
+            logger.info("voice checkpoint unavailable: %s", type(exc).__name__)
+            return None
+
+    async def save_voice(self, signature: str, source: Path, provider: str) -> bool:
+        prefix = self.voice_prefix(signature)
+        try:
+            size = source.stat().st_size
+            if not 0 < size <= MAX_SEGMENT_BYTES or provider not in {"edge-tts", "piper"}:
+                return False
+            await self.db.upload_file(self.bucket, prefix + "/voice.bin", source, "application/octet-stream")
+            manifest = {"signature": signature, "size": size, "sha256": sha256_file(source), "provider": provider}
+            await self.db.upload_storage_bytes(self.bucket, prefix + "/manifest.json",
+                json.dumps(manifest, separators=(",", ":")).encode(), "application/json")
+            logger.info("narration checkpoint committed")
+            return True
+        except Exception:
+            logger.exception("voice checkpoint save unavailable")
+            return False
