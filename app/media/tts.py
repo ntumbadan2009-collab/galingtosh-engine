@@ -10,6 +10,7 @@ import wave
 from pathlib import Path
 from typing import Any
 from app.media.ffmpeg import probe_media
+from app.core.checkpoints import SceneCheckpoints, fingerprint
 
 logger = logging.getLogger("galingtosh.tts")
 PIPER_VOICE_PATH = Path(os.getenv("PIPER_VOICE_PATH", "/opt/piper/fr_FR-siwis-medium.onnx"))
@@ -101,7 +102,7 @@ async def synthesize_text(text: str, language: str, voice: str | None, destinati
     seconds, _provider = await synthesize_text_with_provider(text, language, voice, destination)
     return seconds
 
-async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path) -> tuple[dict[str, Path], dict[str, float], list[str]]:
+async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path, checkpoints: SceneCheckpoints | None = None) -> tuple[dict[str, Path], dict[str, float], list[str]]:
     """Synthesize independent narration segments, one bound to each scene."""
     files: dict[str, Path] = {}
     durations: dict[str, float] = {}
@@ -117,11 +118,28 @@ async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path) -> tu
             destination = workdir / f"{hashlib.sha256(media_id.encode()).hexdigest()[:24]}.scene-tts.mp3"
             language = str(spec.get("language") or (film.get("info") or {}).get("language") or "fr")
             try:
-                duration, provider = await synthesize_text_with_provider(
-                    str(spec["text"]), language, spec.get("voice"), destination,
-                    str(spec.get("ttsProvider") or "edge-tts"),
-                    spec.get("ratePercent",0), spec.get("pitchHz",0),
-                )
+                preferred = str(spec.get("ttsProvider") or "edge-tts")
+                signature = fingerprint({"format": 1, "scene_id": scene_id, "text": str(spec["text"]).strip(),
+                    "language": language, "voice": spec.get("voice"), "provider": preferred,
+                    "rate": spec.get("ratePercent",0), "pitch": spec.get("pitchHz",0)})
+                provider = await checkpoints.restore_voice(signature, destination) if checkpoints else None
+                duration = 0.0
+                if provider:
+                    try:
+                        import math
+                        duration = float((await probe_media(str(destination))).get("format", {}).get("duration", 0))
+                        if not math.isfinite(duration) or duration <= 0:
+                            raise ValueError("invalid cached voice duration")
+                    except Exception:
+                        destination.unlink(missing_ok=True)
+                        provider = None
+                if not provider:
+                    duration, provider = await synthesize_text_with_provider(
+                        str(spec["text"]), language, spec.get("voice"), destination, preferred,
+                        spec.get("ratePercent",0), spec.get("pitchHz",0),
+                    )
+                    if checkpoints and not await checkpoints.save_voice(signature, destination, provider):
+                        logger.warning("Scene %s narration not durably saved", scene_id)
                 files[media_id] = destination
                 durations[scene_id] = duration
                 spec["ttsProvider"] = provider
