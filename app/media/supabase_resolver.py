@@ -29,7 +29,7 @@ def _credit(row:dict)->dict:
  return {"media_id":row.get("id"),"author":p.get("author") or "Auteur non renseigné",
  "source":p.get("source") or p.get("title") or "Source non renseignée",
  "license":p.get("license") or row.get("license") or "Licence non renseignée",
- "license_url":p.get("license_url"),"url":p.get("url"),"attribution":p.get("attribution"),
+ "license_url":p.get("license_url"),"rights_status":p.get("rights_status"),"url":p.get("url"),"attribution":p.get("attribution"),
  "restrictions":p.get("restrictions") or []}
 
 async def resolve_film_media(film:dict[str,Any],project_id:str,user_id:str,db:SupabaseREST,workdir:Path):

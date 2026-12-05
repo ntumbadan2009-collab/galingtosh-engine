@@ -50,7 +50,11 @@ def _visual_evidence_valid(shot: dict, media: dict, narration: str) -> bool:
         return False
     if not _clean(audit.get("visualIntent")) or audit.get("hasContradiction") is not False:
         return False
-    if media.get("source") == "search" and audit.get("licenseChecked") is not True:
+    provenance=media.get("provenance") or {}
+    unverified=(provenance.get("source")=="web" and provenance.get("rights_status")=="unverified"
+        and provenance.get("license")=="Licence non renseignée" and provenance.get("license_url") is None
+        and audit.get("rightsStatus")=="unverified" and audit.get("licenseChecked") is False)
+    if media.get("source") == "search" and audit.get("licenseChecked") is not True and not unverified:
         return False
     if media.get("kind") not in {"image", "video"}:
         return False

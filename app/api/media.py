@@ -253,6 +253,7 @@ async def secure_image_evidence(request:Request,payload:ProbeRequest)->dict[str,
             raise HTTPException(status_code=422,detail="Image inaccessible ou format non autorisé.") from None
 
 class LicensedWebRequest(BaseModel):
+    include_unverified: bool = False
     user_id: str = Field(min_length=1,max_length=80)
     urls: list[str] = Field(min_length=1,max_length=3)
     kind: str
@@ -268,5 +269,5 @@ async def licensed_web_candidates(request:Request,payload:LicensedWebRequest):
     uid=await db.production_user_id(token,mission)
     if not uid or uid!=payload.user_id:raise HTTPException(status_code=401,detail="Mission invalide.")
     if payload.kind not in {"image","video"}:raise HTTPException(status_code=422,detail="Type non pris en charge.")
-    rows=await asyncio.gather(*(licensed_page_candidates(url,payload.kind) for url in payload.urls),return_exceptions=True)
+    rows=await asyncio.gather(*(licensed_page_candidates(url,payload.kind,payload.include_unverified) for url in payload.urls),return_exceptions=True)
     return {"results":[x for row in rows if isinstance(row,list) for x in row][:6]}

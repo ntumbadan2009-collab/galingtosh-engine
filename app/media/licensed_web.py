@@ -1,4 +1,4 @@
-"""Conservative open-Web media discovery. No JavaScript, HTML imports or inferred rights."""
+"""Public Web media discovery, with explicit distinction between known and unverified rights."""
 from __future__ import annotations
 import asyncio, hashlib, json, re, tempfile
 from html.parser import HTMLParser
@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from app.media.resolver import validate_remote_url, download_public_media
 
+UNKNOWN_LICENSE="Licence non renseignée"
 _BAD=re.compile(r"\b(?:pornography|pornhub|xxx|nsfw|hentai|gore|snuff|nudity|nude|sexually explicit)\b",re.I)
 def public_https(value:str)->str:
     url=validate_remote_url(value)
@@ -29,9 +30,14 @@ def license_record(value):
 class _LD(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.capture=False;self.parts=[];self.blocks=[]
+        self.capture=False;self.parts=[];self.blocks=[];self.meta={}
     def handle_starttag(self,tag,attrs):
-        if tag=="script" and dict(attrs).get("type","").lower()=="application/ld+json":
+        a={str(k).lower():v for k,v in attrs if v is not None}
+        if tag=="meta" and len(self.meta)<48:
+            key=a.get("property",a.get("name","")).casefold()
+            if key in {"og:title","og:image","og:image:secure_url","og:video","og:video:secure_url","twitter:image","author","robots"} and len(a.get("content",""))<=2048:
+                self.meta.setdefault(key,a.get("content",""))
+        if tag=="script" and a.get("type","").lower()=="application/ld+json":
             self.capture=True;self.parts=[]
     def handle_data(self,data):
         if self.capture: self.parts.append(data)
@@ -54,12 +60,36 @@ def _name(value):
     if isinstance(value,dict):value=value.get("name")
     return value.strip()[:200] if isinstance(value,str) else ""
 
-def extract_candidates(html:str,page_url:str,kind:str):
-    """Only a MediaObject's own license, creator and contentUrl count.
-    A page-wide CC badge, Open Graph preview or a search result is not permission."""
-    page=public_https(page_url);host=urlsplit(page).hostname
+def _candidate(page, content, kind, title, author, rights=None):
+    try: url=public_https(urljoin(page,content))
+    except (ValueError,TypeError):return None
+    host=urlsplit(page).hostname
+    dest=urlsplit(url).hostname
+    if not host or not dest or (dest!=host and not dest.endswith("."+host)):return None
+    if not title or _BAD.search(author+" "+title):return None
+    ident=hashlib.sha256((page+"\n"+url).encode()).hexdigest()[:32]
+    license,lic_url=rights or (UNKNOWN_LICENSE,None)
+    return dict(id="web:"+ident,source="web",kind=kind,title=title,author=author or "Auteur non renseigné",
+                license=license,license_url=lic_url,rights_status="declared" if rights else "unverified",
+                url=page,download_url=url,attribution=(author+" — " if author else "")+license+" — "+page,
+                restrictions=(["Attribution obligatoire"] if license.startswith("CC BY") else []))
+
+def _looks_direct(url,kind):
+    return urlsplit(url).path.lower().endswith((".jpg",".jpeg",".png",".webp") if kind=="image" else (".mp4",))
+
+def extract_candidates(html:str,page_url:str,kind:str,include_unverified:bool=False):
+    """Only a MediaObject's own metadata can declare its license. Optional
+    unlabeled candidates remain labeled unverified, never inferred as licensed."""
+    page=public_https(page_url)
     parser=_LD();parser.feed(html[:2_000_000])
-    out=[];seen=set()
+    items={}
+    def add(content,title,author,rights=None):
+        if not isinstance(content,str):return
+        c=_candidate(page,content,kind,title,author,rights)
+        if not c:return
+        prev=items.get(c["download_url"])
+        if not prev or (rights and prev["rights_status"]=="unverified"):
+            items[c["download_url"]]=c
     for block in parser.blocks:
         try: raw=json.loads(block)
         except (ValueError,RecursionError): continue
@@ -71,29 +101,29 @@ def extract_candidates(html:str,page_url:str,kind:str):
             if ("ImageObject" if kind=="image" else "VideoObject") not in types:continue
             rights=license_record(node.get("license"));author=_name(node.get("creator") or node.get("author"))
             title=_name(node.get("name") or node.get("caption") or node.get("description"))
-            if not rights or not author or not title or _BAD.search(author+" "+title):continue
             content=node.get("contentUrl")
-            if not isinstance(content,str):continue
-            try: url=public_https(urljoin(page,content))
-            except (ValueError,TypeError):continue
-            # Same-host or its subdomain only: do not infer that a page can
-            # grant rights to assets from an unrelated third-party host.
-            dest=urlsplit(url).hostname
-            if not dest or not host or (dest!=host and not dest.endswith("."+host)):continue
-            if url in seen:continue
-            seen.add(url)
-            ident=hashlib.sha256((page+"\n"+url).encode()).hexdigest()[:32]
-            out.append(dict(id="web:"+ident,source="web",kind=kind,title=title,author=author,license=rights[0],license_url=rights[1],url=page,download_url=url,attribution=author+" — "+rights[0]+" — "+page,restrictions=["Attribution obligatoire"] if rights[0].startswith("CC BY") else []))
-            if len(out)>=3:return out
-    return out
+            if rights and author and title:add(content,title,author,rights)
+            elif include_unverified and len(items)<24 and isinstance(content,str) and _looks_direct(urljoin(page,content),kind):
+                add(content,title or _name(parser.meta.get("og:title")) or ("Visuel de "+str(urlsplit(page).hostname)),author)
+    if include_unverified:
+        title=_name(parser.meta.get("og:title")) or ("Visuel de "+str(urlsplit(page).hostname))
+        author=_name(parser.meta.get("author"))
+        keys=("og:image:secure_url","og:image","twitter:image") if kind=="image" else ("og:video:secure_url","og:video")
+        for key in keys:
+            content=parser.meta.get(key)
+            if content and _looks_direct(urljoin(page,content),kind):add(content,title,author)
+    return sorted(items.values(),key=lambda r:r["rights_status"]!="declared")[:3]
 
-async def licensed_page_candidates(url:str,kind:str):
+async def licensed_page_candidates(url:str,kind:str,include_unverified:bool=False):
     if kind not in {"image","video"}:return []
     page=public_https(url);host=urlsplit(page).hostname
+    if include_unverified and _looks_direct(page,kind):
+        c=_candidate(page,page,kind,"Visuel de "+str(host),"")
+        return [c] if c else []
     with tempfile.TemporaryDirectory(prefix="gt-web-page-") as work:
         path=Path(work)/"page"
         try:
             _,mime=await asyncio.wait_for(download_public_media(page,path,2_000_000,allowed_hosts=(host,)),timeout=9)
             if mime not in {"text/html","application/xhtml+xml"}:return []
-            return extract_candidates(path.read_text(encoding="utf-8",errors="replace"),page,kind)
+            return extract_candidates(path.read_text(encoding="utf-8",errors="replace"),page,kind,include_unverified)
         except (OSError,ValueError,TimeoutError,RecursionError):return []
