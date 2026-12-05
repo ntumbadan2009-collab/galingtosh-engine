@@ -271,3 +271,35 @@ async def licensed_web_candidates(request:Request,payload:LicensedWebRequest):
     if payload.kind not in {"image","video"}:raise HTTPException(status_code=422,detail="Type non pris en charge.")
     rows=await asyncio.gather(*(licensed_page_candidates(url,payload.kind,payload.include_unverified) for url in payload.urls),return_exceptions=True)
     return {"results":[x for row in rows if isinstance(row,list) for x in row][:6]}
+
+class ShortlistTile(BaseModel):
+    label: str = Field(pattern="^[A-J]$")
+    source: str = Field(max_length=36)
+    kind: str = Field(pattern="^(image|video)$")
+    url: str = Field(max_length=2048)
+    preview: str | None = Field(default=None,max_length=2048)
+    download_url: str | None = Field(default=None,max_length=2048)
+    license: str | None = Field(default=None,max_length=80)
+    license_url: str | None = Field(default=None,max_length=2048)
+    rights_status: str | None = Field(default=None,max_length=32)
+    author: str | None = Field(default=None,max_length=400)
+
+
+class ShortlistRequest(BaseModel):
+    user_id: str = Field(min_length=1,max_length=80)
+    candidates: list[ShortlistTile] = Field(min_length=1,max_length=10)
+
+
+@user_router.post("/shortlist-thumbnails")
+async def shortlist_thumbnails(request: Request, payload: ShortlistRequest) -> dict:
+    from app.media.shortlist_thumbnails import make_shortlist_sheet
+    db = getattr(request.app.state, "supabase", None)
+    if not isinstance(db, SupabaseREST):
+        raise HTTPException(503, "Stockage média indisponible.")
+    token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    mission = request.headers.get("X-Production-Mission", "")
+    if not mission or await db.production_user_id(token, mission) != payload.user_id:
+        raise HTTPException(401, "Session de production invalide.")
+    if len({c.label for c in payload.candidates}) != len(payload.candidates):
+        raise HTTPException(422, "Identifiants de miniature en double.")
+    return await make_shortlist_sheet([c.model_dump() for c in payload.candidates])

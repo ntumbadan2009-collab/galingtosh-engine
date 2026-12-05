@@ -17,11 +17,15 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app.media.ffmpeg import run_ffmpeg
 from app.media.geometry3d import draw_geometry
+from app.media.sky_explainer import draw_sky
+from app.media.generated_drawing import draw_illustration
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-VISUAL_TYPES = {"focus", "steps", "timeline", "comparison", "cause_effect", "cube_rotation", "sphere_rotation"}
+VISUAL_TYPES = {"focus", "steps", "timeline", "comparison", "cause_effect", "cube_rotation", "sphere_rotation", "sky_light_paths", "drawn_illustration"}
 PALETTE = {
+    "drawn_illustration": ((16, 26, 43), (150, 217, 255)),
+    "sky_light_paths": ((16, 26, 43), (150, 217, 255)),
     "focus": ((10, 23, 42), (108, 229, 201)),
     "steps": ((12, 29, 44), (104, 205, 250)),
     "timeline": ((23, 23, 47), (192, 153, 255)),
@@ -110,6 +114,8 @@ def _layout_boxes(width: int, height: int, kind: str, count: int):
 
 def _draw_frame(*, width:int,height:int,kind:str,items:list[dict],scene_title:str,
                 scene_number:int,time_sec:float,duration:float) -> Image.Image:
+    if kind == "sky_light_paths":
+        return draw_sky(width,height,time_sec/duration,_font)
     bg,accent=PALETTE[kind]
     im=Image.new("RGB",(width,height),bg)
     d=ImageDraw.Draw(im)
@@ -187,7 +193,7 @@ def render_motion_frames(folder: Path, *, spec:dict[str,Any], scene_title:str,
     items=spec.get("items")
     if kind not in VISUAL_TYPES or not isinstance(items,list) or len(items) not in (1,2,3,4):
         raise ValueError("Spécification de graphique narratif invalide.")
-    if (kind in {"focus","cube_rotation","sphere_rotation"} and len(items)!=1 or kind in {"comparison","cause_effect"} and len(items)!=2
+    if (kind in {"focus","cube_rotation","sphere_rotation","sky_light_paths", "drawn_illustration"} and len(items)!=1 or kind in {"comparison","cause_effect"} and len(items)!=2
         or kind in {"steps","timeline"} and len(items)<2):
         raise ValueError("Nombre d'étapes incorrect pour ce type de schéma.")
     if any(not isinstance(item,dict) or not isinstance(item.get("text"),str)
@@ -198,7 +204,7 @@ def render_motion_frames(folder: Path, *, spec:dict[str,Any], scene_title:str,
     for i in range(count):
         t=(i/FRAME_RATE)
         active_height=round(height*.74) if caption_safe else height
-        picture=_draw_frame(width=width,height=active_height,kind=kind,items=items,
+        picture=draw_illustration(width,active_height,spec.get("shapes"),t/duration) if kind=="drawn_illustration" else _draw_frame(width=width,height=active_height,kind=kind,items=items,
             scene_title=scene_title,scene_number=scene_number,time_sec=t,duration=duration)
         if caption_safe:
             full=Image.new("RGB",(width,height),PALETTE[kind][0]);full.paste(picture,(0,0));picture.close();picture=full
