@@ -295,7 +295,11 @@ class TaskManager:
                     await self._patch(job_id, {"status": "queued", "progress": 0})
             raise
         except Exception as exc:
-            logger.exception("Échec de la tâche de rendu %s.", job_id)
+            logger.exception(
+                "Échec de la tâche de rendu %s pendant l'étape %s.",
+                job_id,
+                self.current.get("step", "production"),
+            )
             with contextlib.suppress(Exception):
                 job = await self.db.get_render_job(job_id)
                 if job.get("status") == "running" and job.get("worker_id") == self.worker_id:
