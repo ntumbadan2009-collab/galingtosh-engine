@@ -318,7 +318,9 @@ async def pin_visual(request: Request, payload: PinVisualRequest) -> dict:
             try:
                 await db.download_storage_file(PIN_BUCKET, path, source, payload.max_bytes)
             except SupabaseError as exc:
-                if exc.status_code != 404:
+                # Storage may wrap a missing object's 404 in HTTP 400.
+                # Recreate only at this scoped hash path, and only after verifying the exact bytes below.
+                if exc.status_code not in (400, 404):
                     raise
             if not source.is_file():
                 if is_extended(row):
