@@ -4,6 +4,7 @@ import base64
 import asyncio
 import tempfile
 from pathlib import Path
+from io import BytesIO
 from PIL import Image
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -144,6 +145,18 @@ class EvidenceFramesRequest(ProbeRequest):
     duration_sec: float = Field(ge=1.0, le=16.0)
 
 
+def _review_sheet(frames: list[dict]) -> str:
+    """Compose only the three decoded samples from the trusted sampler."""
+    out = Image.new("RGB", (864, 210), "black")
+    for index, frame in enumerate(frames):
+        with Image.open(BytesIO(base64.b64decode(frame["jpegBase64"], validate=True))) as sample:
+            sample.thumbnail((288, 210))
+            out.paste(sample.convert("RGB"), (index * 288 + (288 - sample.width) // 2, (210 - sample.height) // 2))
+    encoded = BytesIO()
+    out.save(encoded, format="JPEG", quality=72)
+    return base64.b64encode(encoded.getvalue()).decode("ascii")
+
+
 @user_router.post("/evidence-frames")
 async def evidence_frames(request: Request, payload: EvidenceFramesRequest) -> dict[str, Any]:
     """Three actual frames for agent-side relevance review; NOT a semantic verdict."""
@@ -180,8 +193,9 @@ async def evidence_frames(request: Request, payload: EvidenceFramesRequest) -> d
         else:
             raise HTTPException(status_code=422, detail="Source média non prise en charge.")
         result = await sample_visual_evidence(target, payload.source_in_sec, payload.duration_sec)
+        result["sha256"] = await asyncio.to_thread(digest, target)
+        result["reviewJpegBase64"] = await asyncio.to_thread(_review_sheet, result["frames"])
         if is_extended(media):
-            result["sha256"] = await asyncio.to_thread(digest,target)
             result["safetyContactSheet"] = await contact_sheet(target,directory/"sheet.jpg",payload.source_in_sec,payload.duration_sec)
         return {"mediaId":payload.media_id,**result}
     except HTTPException:
