@@ -22,6 +22,7 @@ from app.media.video import normalize_video
 from app.media.transitions import assemble_segments
 from app.media.audio import mix_audio
 from app.media.final_audio_review import inspect_final_audio
+from app.media.locked_delivery import check_locked_delivery
 from app.media.compression import fit_mp4_to_limit
 from app.media.procedural import compose_bed
 from app.media.creative_music import compose_score
@@ -386,6 +387,12 @@ class FilmRenderer:
                 except (FFmpegError, ValueError, asyncio.TimeoutError):
                     audio_review = {"version":1,"status":"unavailable","semantic_audio_review":"not_performed"}
                     warnings.append("Mesure sonore finale indisponible; écoute humaine recommandée.")
+            locked_delivery = None
+            if (film.get("info") or {}).get("lockedDeliveryQA") is True:
+                locked_delivery = await check_locked_delivery(output, scenes, media_files, segment_durations, fps,
+                    subtitle_path if has_subtitles else None, audio_review)
+                if not locked_delivery["passed"]:
+                    raise RenderError("Contrôle du MP4 verrouillé : " + ", ".join(locked_delivery["issues"]))
             _memory("render_complete")
             streams = probe.get("streams", [])
             video = next((s for s in streams if s.get("codec_type") == "video"), {})
@@ -393,7 +400,7 @@ class FilmRenderer:
                 "width": video.get("width"), "height": video.get("height"), "fps": fps,
                 "size_mb": round(size_mb, 3), "compression": compression, "warnings": list(dict.fromkeys(warnings)),
                 "audio": any(s.get("codec_type") == "audio" for s in streams),
-                "subtitles_burned": has_subtitles, "effects_applied": applied_effect_count, "editorial_quality": qa, "final_audio_review": audio_review, "editorial_accents": accents, "editorial_level": (film.get("info") or {}).get("editorialLevel")}
+                "subtitles_burned": has_subtitles, "effects_applied": applied_effect_count, "editorial_quality": qa, "final_audio_review": audio_review, "locked_delivery_quality": locked_delivery, "editorial_accents": accents, "editorial_level": (film.get("info") or {}).get("editorialLevel")}
         except (OSError, FFmpegError) as exc:
             raise RenderError(str(exc)) from None
         finally:
@@ -403,4 +410,3 @@ class FilmRenderer:
         await run_ffmpeg(["-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r={fps}",
             "-t", str(duration), "-an", "-c:v", "libx264", "-preset", "ultrafast",
             "-threads", "1", "-pix_fmt", "yuv420p", str(destination)])
-

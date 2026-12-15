@@ -1,5 +1,6 @@
 from __future__ import annotations
 import shutil
+import hmac
 import base64
 import asyncio
 import tempfile
@@ -13,7 +14,8 @@ from app.security import require_engine_secret
 from app.media.resolver import download_public_media
 from app.media.secure_web import is_extended, download_extended, clean_image, digest, contact_sheet
 from app.media.ffmpeg import probe_media, FFmpegError
-from app.storage.supabase import SupabaseREST
+from app.storage.supabase import SupabaseREST, SupabaseError
+from app.media.visual_pins import PIN_BUCKET, PIN_LIMIT, pin_path
 
 router = APIRouter(prefix="/media", dependencies=[Depends(require_engine_secret)])
 user_router = APIRouter(prefix="/media")
@@ -22,6 +24,7 @@ class ProbeRequest(BaseModel):
     project_id: str = Field(min_length=1, max_length=80)
     media_id: str = Field(min_length=1, max_length=80)
     user_id: str = Field(min_length=1, max_length=80)
+    pin_sha256: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
 
 @router.post("/probe")
 async def probe(request: Request, payload: ProbeRequest) -> dict[str, Any]:
@@ -143,15 +146,20 @@ async def inspect_clips(request: Request, payload: InspectClipsRequest) -> dict[
 class EvidenceFramesRequest(ProbeRequest):
     source_in_sec: float = Field(default=0, ge=0, le=3600)
     duration_sec: float = Field(ge=1.0, le=16.0)
+    motion_review: bool = False
 
 
 def _review_sheet(frames: list[dict]) -> str:
-    """Compose only the three decoded samples from the trusted sampler."""
-    out = Image.new("RGB", (864, 210), "black")
+    """Compose three or seven decoded samples in chronological order."""
+    if len(frames) not in {3, 7}:
+        raise ValueError("Invalid review frame count")
+    columns = 3 if len(frames) == 3 else 4
+    rows = (len(frames) + columns - 1) // columns
+    out = Image.new("RGB", (columns * 288, rows * 210), "black")
     for index, frame in enumerate(frames):
         with Image.open(BytesIO(base64.b64decode(frame["jpegBase64"], validate=True))) as sample:
             sample.thumbnail((288, 210))
-            out.paste(sample.convert("RGB"), (index * 288 + (288 - sample.width) // 2, (210 - sample.height) // 2))
+            out.paste(sample.convert("RGB"), ((index % columns) * 288 + (288 - sample.width) // 2, (index // columns) * 210 + (210 - sample.height) // 2))
     encoded = BytesIO()
     out.save(encoded, format="JPEG", quality=72)
     return base64.b64encode(encoded.getvalue()).decode("ascii")
@@ -180,7 +188,11 @@ async def evidence_frames(request: Request, payload: EvidenceFramesRequest) -> d
     directory = Path(tempfile.mkdtemp(prefix="galingtosh-evidence-"))
     target = directory / "source"
     try:
-        if media.get("source") == "upload":
+        if payload.pin_sha256:
+            await db.download_storage_file(PIN_BUCKET, pin_path(authenticated, payload.project_id, payload.pin_sha256), target, PIN_LIMIT)
+            if await asyncio.to_thread(digest, target) != payload.pin_sha256:
+                raise ValueError("Copie privée modifiée.")
+        elif media.get("source") == "upload":
             await db.download_user_upload(
                 str(media.get("storage_path") or ""), authenticated, target, 200*1024*1024
             )
@@ -192,15 +204,18 @@ async def evidence_frames(request: Request, payload: EvidenceFramesRequest) -> d
             await (download_extended(media, target) if is_extended(media) else download_public_media(str(url), target, 200*1024*1024))
         else:
             raise HTTPException(status_code=422, detail="Source média non prise en charge.")
-        result = await sample_visual_evidence(target, payload.source_in_sec, payload.duration_sec)
+        result = await sample_visual_evidence(target, payload.source_in_sec, payload.duration_sec, motion=payload.motion_review)
         result["sha256"] = await asyncio.to_thread(digest, target)
-        result["reviewJpegBase64"] = await asyncio.to_thread(_review_sheet, result["frames"])
+        samples = result.pop("motionFrames", result["frames"])
+        result["reviewJpegBase64"] = await asyncio.to_thread(_review_sheet, samples)
+        result["reviewFrameCount"] = len(samples)
+        result["reviewTimestampsSec"] = [x["atSec"] for x in samples]
         if is_extended(media):
             result["safetyContactSheet"] = await contact_sheet(target,directory/"sheet.jpg",payload.source_in_sec,payload.duration_sec)
         return {"mediaId":payload.media_id,**result}
     except HTTPException:
         raise
-    except (OSError, ValueError, FFmpegError):
+    except (SupabaseError, OSError, ValueError, FFmpegError):
         raise HTTPException(status_code=422, detail="Échantillonnage du passage impossible.") from None
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -249,7 +264,11 @@ async def secure_image_evidence(request:Request,payload:ProbeRequest)->dict[str,
         source=Path(work)/"raw"; thumb=Path(work)/"proof.jpg"
         try:
             row=rows[0]
-            if is_extended(row):
+            if payload.pin_sha256:
+                await db.download_storage_file(PIN_BUCKET, pin_path(uid, payload.project_id, payload.pin_sha256), source, PIN_LIMIT)
+                if await asyncio.to_thread(digest, source) != payload.pin_sha256:
+                    raise ValueError("Copie privée modifiée.")
+            elif is_extended(row):
                 await download_extended(row,source)
             elif row.get("source")=="upload":
                 await db.download_user_upload(str(row.get("storage_path") or ""),uid,source,12*1024*1024)
@@ -263,8 +282,74 @@ async def secure_image_evidence(request:Request,payload:ProbeRequest)->dict[str,
                 raise ValueError("Source non prise en charge.")
             await asyncio.to_thread(clean_image,source,thumb,480)
             return {"sha256":await asyncio.to_thread(digest,source),"jpegBase64":base64.b64encode(thumb.read_bytes()).decode("ascii")}
-        except (OSError,ValueError,FFmpegError,Image.DecompressionBombError,Image.DecompressionBombWarning):
+        except (SupabaseError,OSError,ValueError,FFmpegError,Image.DecompressionBombError,Image.DecompressionBombWarning):
             raise HTTPException(status_code=422,detail="Image inaccessible ou format non autorisé.") from None
+
+class PinVisualRequest(ProbeRequest):
+    sha256: str = Field(pattern="^[a-f0-9]{64}$")
+    max_bytes: int = Field(ge=1, le=PIN_LIMIT)
+
+
+@user_router.post("/pin-visual")
+async def pin_visual(request: Request, payload: PinVisualRequest) -> dict:
+    db = getattr(request.app.state, "supabase", None)
+    if not isinstance(db, SupabaseREST):
+        raise HTTPException(503, "Stockage indisponible.")
+    token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+    if not token or not hmac.compare_digest(token, db.key):
+        raise HTTPException(401, "Service non autorisé.")
+    rows = await db.read_media_assets(payload.project_id, [payload.media_id])
+    if not rows or rows[0].get("user_id") != payload.user_id:
+        raise HTTPException(404, "Média introuvable.")
+    row = rows[0]
+    if row.get("source") != "search" or row.get("kind") not in {"image", "video"}:
+        raise HTTPException(422, "Type de média non pris en charge.")
+    info = row.get("provenance") or {}
+    url = info.get("download_url") or info.get("preview_url")
+    if not url or not info.get("license") or not info.get("author") or not info.get("url"):
+        raise HTTPException(422, "Provenance incomplète.")
+    try:
+        path = pin_path(payload.user_id, payload.project_id, payload.sha256)
+    except ValueError:
+        raise HTTPException(422, "Identifiant invalide.") from None
+    with tempfile.TemporaryDirectory(prefix="gt-pin-") as work:
+        source = Path(work) / "media"
+        try:
+            try:
+                await db.download_storage_file(PIN_BUCKET, path, source, payload.max_bytes)
+            except SupabaseError as exc:
+                if exc.status_code != 404:
+                    raise
+            if not source.is_file():
+                if is_extended(row):
+                    _, mime = await download_extended(row, source)
+                else:
+                    _, mime = await download_public_media(str(url), source, payload.max_bytes)
+                size = source.stat().st_size
+                if not 0 < size <= payload.max_bytes:
+                    raise ValueError("Taille hors budget.")
+                if await asyncio.to_thread(digest, source) != payload.sha256:
+                    raise ValueError("Le média a changé depuis sa vérification.")
+                if mime not in {"image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm", "video/quicktime"}:
+                    raise ValueError("Type de fichier non admissible.")
+                await db.upload_file(PIN_BUCKET, path, source, mime)
+                return {"sha256": payload.sha256, "bytes": size, "mime": mime, "retained": True}
+            if not 0 < source.stat().st_size <= payload.max_bytes or await asyncio.to_thread(digest, source) != payload.sha256:
+                raise ValueError("Copie privée incohérente.")
+            # Format is detected on actual stored bytes, not an external header.
+            if row.get("kind") == "image":
+                with Image.open(source) as picture:
+                    mime = {"JPEG":"image/jpeg","PNG":"image/png","WEBP":"image/webp"}.get(picture.format)
+            else:
+                with source.open("rb") as stream:
+                    prefix = stream.read(16)
+                mime = "video/webm" if prefix.startswith(bytes.fromhex("1a45dfa3")) else "video/mp4" if prefix[4:8] == b"ftyp" else None
+            if not mime:
+                raise ValueError("Format de la copie non reconnu.")
+            return {"sha256": payload.sha256, "bytes": source.stat().st_size, "mime": mime, "retained": True}
+        except (SupabaseError, OSError, ValueError, FFmpegError, Image.DecompressionBombError):
+            raise HTTPException(422, "Copie privée non confirmée.") from None
+
 
 class LicensedWebRequest(BaseModel):
     include_unverified: bool = False

@@ -8,6 +8,7 @@ from app.media.secure_web import is_extended,download_extended,clean_image,diges
 from app.media.audio_evidence import licensed_public_sound, MAX_SOUND_BYTES
 from app.media.graphics import chart_to_png, chart_to_video, sanitize_svg_to_png
 from app.storage.supabase import SupabaseREST, SupabaseError
+from app.media.visual_pins import PIN_BUCKET, PIN_LIMIT, pin_path
 
 MAX_MEDIA_BYTES = 200 * 1024 * 1024
 ALLOWED_MIME = {
@@ -63,7 +64,16 @@ async def resolve_film_media(film:dict[str,Any],project_id:str,user_id:str,db:Su
     else:
      final=target.with_suffix(".png"); chart_to_png(spec,final)
     files[mid]=final; continue
-   if source=="upload":
+   approved_pins=(film.get("info") or {}).get("approvedVisualPins") or {}
+   pinned=approved_pins.get(mid) if isinstance(approved_pins,dict) else None
+   if pinned is not None:
+    if not isinstance(pinned,dict) or kind not in {"image","video"} or source!="search": raise SupabaseError("Copie privée invalide.")
+    sha=pinned.get("sha256");mime=pinned.get("mime")
+    await db.download_storage_file(PIN_BUCKET,pin_path(user_id,project_id,sha),target,PIN_LIMIT)
+    if sha!=await asyncio.to_thread(digest,target):raise SupabaseError("La copie privée ne correspond pas au visuel approuvé.")
+   elif (film.get("info") or {}).get("lockedDeliveryQA") is True and source=="search" and kind in {"image","video"}:
+    raise SupabaseError("Copie approuvée absente; aucun téléchargement de substitution.")
+   elif source=="upload":
     _,mime=await db.download_user_upload(str(row.get("storage_path") or ""),user_id,target,MAX_MEDIA_BYTES)
    elif source=="search":
     provenance=row.get("provenance") or {}

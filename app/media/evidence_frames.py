@@ -15,7 +15,7 @@ from app.media.ffmpeg import FFmpegError, probe_media, require_binary, decoder_e
 
 
 async def sample_visual_evidence(
-    source: Path, source_in_sec: float, duration_sec: float,
+    source: Path, source_in_sec: float, duration_sec: float, *, motion: bool = False,
 ) -> dict:
     if not source.is_file():
         raise ValueError("Fichier vidéo absent.")
@@ -29,7 +29,8 @@ async def sample_visual_evidence(
     if not math.isfinite(total) or total <= 0 or source_in_sec+duration_sec > total+0.2:
         raise ValueError("Le passage dépasse la durée réelle du fichier source.")
     ffmpeg = require_binary("ffmpeg")
-    positions = [source_in_sec + duration_sec*p for p in (0.17, 0.50, 0.83)]
+    fractions = (0.05, 0.17, 0.33, 0.50, 0.67, 0.83, 0.95) if motion else (0.17, 0.50, 0.83)
+    positions = [source_in_sec + duration_sec*p for p in fractions]
     frames = []
     with tempfile.TemporaryDirectory(prefix="gt-visual-evidence-") as directory:
         for idx, at in enumerate(positions):
@@ -59,5 +60,6 @@ async def sample_visual_evidence(
             frames.append({"atSec": round(at, 3), "jpegBase64": base64.b64encode(data).decode("ascii")})
     return {"analysisLevel": "three_actual_video_frames", "semanticVerified": False,
             "sourceInSec": source_in_sec, "durationSec": duration_sec,
-            "sourceDurationSec": total, "frames": frames,
+            "sourceDurationSec": total, "frames": [frames[i] for i in (1,3,5)] if motion else frames,
+            **({"motionFrames": frames} if motion else {}),
             "limitation": "Trois images ne permettent pas d'attester un mouvement ni une action entre ces images."}
