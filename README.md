@@ -47,3 +47,17 @@ Les migrations et fonctions Edge sont maintenant versionnées dans `supabase/`. 
 Le worker maintient son bail pendant toute la production, vérifie son identité avant chaque écriture et refuse de livrer un rendu dont un média référencé ou une narration demandée est indisponible. Les transitions préservent la durée du montage en prolongeant la dernière image sortante pendant le recouvrement ; `inSec` positionne un plan dans sa scène, tandis que `sourceInSec` désigne un éventuel point d’entrée dans le fichier source.
 
 Validation locale : 50 tests Python avec FFmpeg, 4 tests Deno des opérations du film et vérification TypeScript des fonctions. Les tests transactionnels sur Supabase (création, conflit de révision, version figée, dédoublonnage, annulation) ont été exécutés avec rollback.
+
+
+### Voix préparées avant la validation
+
+L'appel authentifié `POST /narration/measure` accepte un `projectId` facultatif.
+Pour un projet appartenant à l'appelant, le moteur mesure chaque audio,
+conserve ses octets privés et renvoie un `voiceReceipt` avec la durée et
+le fournisseur utilisés. Copier le reçu, le fournisseur effectif et les
+réglages mesurés dans la narration de la même scène. Le rendu vérifie le
+reçu contre le projet, le propriétaire, le texte, la voix et les octets, puis
+utilise exactement ce fichier. Un reçu absent des anciens films garde le
+comportement historique. Un reçu fourni mais manquant ou invalide n'autorise
+pas la resynthèse silencieuse. Traiter ces objets comme des médias de
+production pendant le nettoyage de `temp-assets`.

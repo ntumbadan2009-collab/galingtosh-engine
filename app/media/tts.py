@@ -3,6 +3,7 @@ import re
 import asyncio
 import hashlib
 import logging
+import math
 import os
 import gc
 import threading
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from app.media.ffmpeg import probe_media
 from app.core.checkpoints import SceneCheckpoints, fingerprint
+from app.core.voice_lock import restore_locked_voice
 
 logger = logging.getLogger("galingtosh.tts")
 PIPER_VOICE_PATH = Path(os.getenv("PIPER_VOICE_PATH", "/opt/piper/fr_FR-siwis-medium.onnx"))
@@ -102,7 +104,8 @@ async def synthesize_text(text: str, language: str, voice: str | None, destinati
     seconds, _provider = await synthesize_text_with_provider(text, language, voice, destination)
     return seconds
 
-async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path, checkpoints: SceneCheckpoints | None = None) -> tuple[dict[str, Path], dict[str, float], list[str]]:
+async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path, checkpoints: SceneCheckpoints | None = None, *, locked_voices: SceneCheckpoints | None = None
+) -> tuple[dict[str, Path], dict[str, float], list[str]]:
     """Synthesize independent narration segments, one bound to each scene."""
     files: dict[str, Path] = {}
     durations: dict[str, float] = {}
@@ -118,6 +121,19 @@ async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path, check
             destination = workdir / f"{hashlib.sha256(media_id.encode()).hexdigest()[:24]}.scene-tts.mp3"
             language = str(spec.get("language") or (film.get("info") or {}).get("language") or "fr")
             try:
+                if "voiceReceipt" in spec:
+                    provider = await restore_locked_voice(
+                        locked_voices, destination, spec["voiceReceipt"],
+                        scene_id, {**spec, "language": language},
+                    ) if locked_voices else None
+                    if not provider:
+                        raise ValueError("La voix validée n'est plus disponible pour cette scène.")
+                    duration = float((await probe_media(str(destination))).get("format", {}).get("duration", 0))
+                    if not math.isfinite(duration) or duration <= 0:
+                        raise ValueError("Durée de la voix validée invalide.")
+                    files[media_id] = destination
+                    durations[scene_id] = duration
+                    continue
                 preferred = str(spec.get("ttsProvider") or "edge-tts")
                 signature = fingerprint({"format": 1, "scene_id": scene_id, "text": str(spec["text"]).strip(),
                     "language": language, "voice": spec.get("voice"), "provider": preferred,
@@ -126,7 +142,6 @@ async def synthesize_scene_narrations(film: dict[str, Any], workdir: Path, check
                 duration = 0.0
                 if provider:
                     try:
-                        import math
                         duration = float((await probe_media(str(destination))).get("format", {}).get("duration", 0))
                         if not math.isfinite(duration) or duration <= 0:
                             raise ValueError("invalid cached voice duration")

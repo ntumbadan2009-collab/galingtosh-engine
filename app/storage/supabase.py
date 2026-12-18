@@ -62,6 +62,13 @@ class SupabaseREST:
         except SupabaseError:
             return None
 
+    async def owns_project(self, user_id: str, project_id: str) -> bool:
+        rows = (await self._request("GET", "/rest/v1/projects", params={
+            "user_id": f"eq.{user_id}", "id": f"eq.{project_id}",
+            "select": "id", "limit": "1",
+        })).json()
+        return bool(rows)
+
     async def production_user_id(self, token: str, mission_id: str) -> str | None:
         """Only the trusted worker can act without a user session."""
         if not token or not hmac.compare_digest(token, self.key):

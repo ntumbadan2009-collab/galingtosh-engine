@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
+import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.core.voice_lock import save_locked_voice, voice_scope
 from app.media.tts import release_piper_voice, synthesize_text_with_provider, voice_direction
 
 router = APIRouter(prefix="/narration", tags=["narration"])
@@ -27,6 +30,16 @@ async def measure(payload: dict[str, Any], request: Request):
                else await db.authenticated_user_id(token))
     if not user_id:
         raise HTTPException(status_code=401, detail="Session utilisateur invalide.")
+
+    scope = None
+    if "projectId" in payload:
+        try:
+            project_id = str(uuid.UUID(str(payload["projectId"])))
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Projet invalide.") from None
+        if not await db.owns_project(user_id, project_id):
+            raise HTTPException(status_code=404, detail="Projet introuvable.")
+        scope = voice_scope(db, user_id, project_id)
 
     now = time.monotonic()
     recent = [at for at in _rate.get(user_id, []) if now - at < 300]
@@ -56,16 +69,24 @@ async def measure(payload: dict[str, Any], request: Request):
         with TemporaryDirectory(prefix="gt-tts-measure-") as temp:
             root = Path(temp)
             for index, segment in enumerate(segments):
+                source = root / f"scene-{index}.mp3"
                 try:
                     seconds, provider = await synthesize_text_with_provider(segment["text"],
                         str(segment.get("language") or "fr"), segment.get("voice"),
-                        root / f"scene-{index}.mp3", str(segment.get("ttsProvider") or "edge-tts"),
+                        source, str(segment.get("ttsProvider") or "edge-tts"),
                         segment.get("ratePercent",0),segment.get("pitchHz",0))
                 except Exception as exc:
                     logger.warning("Mesure TTS scène %d échouée : %s.", index + 1, str(exc)[:240])
                     raise HTTPException(status_code=503, detail=f"La durée TTS de la scène {index + 1} n'a pas pu être mesurée.") from None
+                if not math.isfinite(seconds) or seconds <= 0:
+                    raise HTTPException(status_code=503, detail="Durée de la voix indisponible.")
+                receipt = None
+                if scope:
+                    receipt = await save_locked_voice(scope, source, str(segment["sceneId"]), segment, provider)
+                    if not receipt:
+                        raise HTTPException(status_code=503, detail="La voix préparée n’a pas pu être conservée.")
                 target = segment.get("targetDurationSec")
-                results.append({"sceneId": str(segment["sceneId"]), "durationSec": round(seconds, 3),
+                results.append({**({"voiceReceipt": receipt} if receipt else {}),"sceneId": str(segment["sceneId"]), "durationSec": round(seconds, 3),
                     "targetDurationSec": float(target) if target is not None else None,
                     "ttsProvider": provider,
                     "deltaSec": round(seconds - float(target), 3) if target is not None else None})

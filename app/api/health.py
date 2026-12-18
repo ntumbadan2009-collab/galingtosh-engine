@@ -22,7 +22,7 @@ async def service_root():
 
 @router.get("/health")
 async def health():
-    return {"status":"ok","service":"galingtosh-engine","revision":os.getenv("RENDER_GIT_COMMIT", "local"),"workflow_version":2}
+    return {"status":"ok","service":"galingtosh-engine","revision":os.getenv("RENDER_GIT_COMMIT", "local"),"workflow_version":2,"locked_narration":True}
 
 @router.get("/capabilities")
 async def capabilities():
