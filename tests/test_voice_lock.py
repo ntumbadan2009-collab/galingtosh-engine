@@ -93,3 +93,56 @@ async def test_preflight_exact_voice_used_on_render_and_cannot_be_reassigned(mon
             store.objects[storage_key] = b"not the approved audio"
     assert (await tts.synthesize_scene_narrations(film, root, locked_voices=scoped))[2]
     assert calls == [spec["text"]]
+
+
+@pytest.mark.asyncio
+async def test_prepared_montage_does_not_patch_a_gap_or_insert_a_quote(tmp_path):
+    from app.core.editorial_repair import repair_unavailable_media
+    from app.core.renderer import FilmRenderer, RenderError
+
+    base = {"info": {"title": "Test"},
+            "format": {"aspect": "16:9", "fps": 24}, "render": {"resolution": "720p"},
+            "scenes": [{"id": "s1", "order": 1, "durationSec": 2,
+                        "shots": [{"id": "p1", "order": 1, "inSec": 0, "outSec": 1}]}]}
+    base["info"]["preparedMontage"] = True
+    with pytest.raises(RenderError, match="ne couvre pas"):
+        await FilmRenderer().render(base, {}, tmp_path / "reject.mp4")
+    shot = base["scenes"][0]["shots"][0]
+    shot.update(outSec=2, visualMode="programmatic", visualText="La lumière traverse l’air.")
+    with pytest.raises(RenderError, match="cartes de texte"):
+        await FilmRenderer().render(base, {}, tmp_path / "reject.mp4")
+    base["info"].update(editorialLevel=3, visualPolicy="strict")
+    shot.update(mediaRef="missing")
+    assert await repair_unavailable_media(base, {}) == []
+    assert shot["mediaRef"] == "missing"
+
+
+@pytest.mark.asyncio
+async def test_prepared_excerpt_cannot_silently_restart_or_loop(tmp_path):
+    from app.media.ffmpeg import FFmpegError, run_ffmpeg
+    from app.media.video import normalize_video
+
+    source = tmp_path / "clip.mp4"
+    await run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=1",
+                      "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)])
+    for start, duration in [(1.0, .4), (.5, 1.0)]:
+        with pytest.raises(FFmpegError, match="images source approuvées"):
+            await normalize_video(source, tmp_path / "reject.mp4", 320, 180, 24,
+                                  start, duration, strict=True)
+    assert await normalize_video(source, tmp_path / "approved.mp4", 320, 180, 24, .1, .6, strict=True) is None
+
+
+def test_prepared_voice_leaves_media_intervals_unchanged():
+    from app.core.narration import align_scene_narrations
+
+    shot = {"inSec": 0, "outSec": 5, "sourceInSec": 8}
+    film = {"info": {"preparedMontage": True},
+            "scenes": [{"id": "one", "order": 1, "durationSec": 5,
+                        "shots": [shot], "narration": {"text": "Phrase mesurée"}}]}
+    before = deepcopy(film)
+    tracks, warnings = align_scene_narrations(film, {"one": 4.75})
+    assert not warnings and film == before
+    assert tracks[0]["events"] == [{"startSec": 0, "durationSec": 4.75}]
+    with pytest.raises(ValueError, match="dépasse"):
+        align_scene_narrations(film, {"one": 5.2})
+    assert film == before

@@ -177,7 +177,10 @@ class TaskManager:
             # A scene with its own narration takes its actual spoken length as
             # its final duration. Scale visual shot boundaries with that scene;
             # never time-stretch, clip, or let its narration spill into the next one.
-            narration_tracks, narration_alignment_warnings = align_scene_narrations(film, scene_tts_durations)
+            try:
+                narration_tracks, narration_alignment_warnings = align_scene_narrations(film, scene_tts_durations)
+            except ValueError as exc:
+                raise RenderError(str(exc)) from None
             media_warnings.extend(narration_alignment_warnings)
             (film.setdefault("audio", {})).setdefault("tracks", []).extend(narration_tracks)
             # SFX are synthesized locally in Python only. Never mix a downloaded

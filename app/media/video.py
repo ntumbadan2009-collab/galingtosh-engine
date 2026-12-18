@@ -6,7 +6,7 @@ from app.media.editorial_motion import zoom_filter
 CAMERA_TYPES = {"none", "ken_burns", "dolly", "pan", "tilt", "zoom_in", "zoom_out"}
 
 async def normalize_video(source: Path, destination: Path, width: int, height: int, fps: int,
-                         start: float, duration: float, camera: str = "none") -> str | None:
+                         start: float, duration: float, camera: str = "none", *, strict: bool = False) -> str | None:
     if not math.isfinite(start) or start < 0 or not math.isfinite(duration) or duration <= 0:
         raise FFmpegError("Plage temporelle de la vidéo source invalide.")
     probe = await probe_media(str(source))
@@ -24,6 +24,8 @@ async def normalize_video(source: Path, destination: Path, width: int, height: i
     # introducing a black gap or silently freezing the last image. Prefer
     # controlled slow motion when feasible; repeat only for large shortages.
     # Report any fallback to the renderer so the deliverable remains auditable.
+    if strict and (start >= source_duration - 0.10 or start + duration > source_duration + 0.002):
+        raise FFmpegError("La plage du plan préparé dépasse les images source approuvées.")
     adjustment = None
     if start >= source_duration - 0.10:
         adjustment = (

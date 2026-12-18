@@ -5,6 +5,21 @@ from typing import Any
 
 def align_scene_narrations(film: dict[str, Any], durations: dict[str, float]) -> tuple[list[dict], list[str]]:
     """Fit each narrated scene to its measured TTS length and place its own segment."""
+    if (film.get("info") or {}).get("preparedMontage") is True:
+        tracks = []
+        offset = 0.0
+        for scene in sorted(film.get("scenes", []), key=lambda item: item.get("order", 0)):
+            key = str(scene.get("id", ""))
+            target = float(scene["durationSec"])
+            actual = float(durations.get(key, 0))
+            if scene.get("narration"):
+                if actual <= 0 or round(actual, 3) > round(target + 0.001, 3):
+                    raise ValueError(f"La voix validée dépasse la scène {scene.get('order', '')} ou est indisponible.")
+                ref = f"__scene_narration_{key}"
+                tracks.append({"id": ref, "kind": "voiceover", "mediaRef": ref,
+                    "events": [{"startSec": round(offset, 3), "durationSec": round(min(actual, target), 3)}]})
+            offset += target
+        return tracks, []
     tracks: list[dict] = []
     warnings: list[str] = []
     scenes = sorted(film.get("scenes", []), key=lambda item: item.get("order", 0))

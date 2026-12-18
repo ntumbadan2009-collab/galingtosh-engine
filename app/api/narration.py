@@ -43,12 +43,13 @@ async def measure(payload: dict[str, Any], request: Request):
 
     now = time.monotonic()
     recent = [at for at in _rate.get(user_id, []) if now - at < 300]
-    if len(recent) >= 8:
+    if len(recent) >= (20 if scope else 8):
         raise HTTPException(status_code=429, detail="Trop de mesures TTS rapprochées; réessaie dans quelques minutes.")
 
     segments = payload.get("segments")
-    if not isinstance(segments, list) or not 1 <= len(segments) <= 20:
-        raise HTTPException(status_code=422, detail="Fournis de 1 à 20 segments de narration.")
+    max_segments = 5 if scope else 20
+    if not isinstance(segments, list) or not 1 <= len(segments) <= max_segments:
+        raise HTTPException(status_code=422, detail=f"Fournis de 1 à {max_segments} segments de narration.")
     ids = [str(s.get("sceneId", "")) for s in segments if isinstance(s, dict)]
     if len(ids) != len(segments) or any(not i or len(i) > 80 for i in ids) or len(set(ids)) != len(ids):
         raise HTTPException(status_code=422, detail="Chaque segment doit désigner une scène unique.")

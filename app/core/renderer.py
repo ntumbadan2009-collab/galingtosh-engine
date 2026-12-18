@@ -110,6 +110,19 @@ class FilmRenderer:
             if problems:
                 raise RenderError("Contrôle éditorial : " + " ".join(problems[:5]))
         scenes = sorted(film.get("scenes", []), key=lambda x: x.get("order", 0))
+        prepared = (film.get("info") or {}).get("preparedMontage") is True
+        if prepared:
+            for scene in scenes:
+                edge = 0.0
+                for shot in sorted(scene.get("shots", []), key=lambda item: item.get("order", 0)):
+                    start, end = float(shot["inSec"]), float(shot["outSec"])
+                    if abs(start - edge) > 0.002 or end <= start:
+                        raise RenderError("Le montage préparé comporte un intervalle non validé.")
+                    if shot.get("visualMode") == "programmatic" and not shot.get("visualSpec"):
+                        raise RenderError("Le montage préparé ne permet pas les cartes de texte en secours.")
+                    edge = end
+                if abs(edge - float(scene["durationSec"])) > 0.002:
+                    raise RenderError("Le montage préparé ne couvre pas la durée de la scène.")
         total_duration = sum(float(s.get("durationSec", 0)) for s in scenes)
         if total_duration <= 0: raise RenderError("La durée totale du film doit être positive.")
         if total_duration > self.max_seconds: raise RenderError(f"Durée demandée supérieure à la limite de {self.max_seconds} secondes.")
@@ -162,6 +175,7 @@ class FilmRenderer:
                         "segment_start": len(segments), "resolution": [width, height],
                         "fps": fps, "caption_safe": has_subtitles, "editorial": editorial,
                         "strict": (film.get("info") or {}).get("visualPolicy") == "strict",
+                        "prepared": prepared,
                         "visual_assets": {ref: {"source": asset_hashes.get(ref),
                             "metadata": media_index.get(ref)} for ref in refs},
                     })
@@ -236,7 +250,7 @@ class FilmRenderer:
                             await normalize_image(card, segment, width, height, fps, duration,
                                                   "none" if has_subtitles else ("ken_burns" if camera == "none" else camera))
                     elif not source or not source.is_file():
-                        if (film.get("info") or {}).get("visualPolicy") == "strict":
+                        if prepared or (film.get("info") or {}).get("visualPolicy") == "strict":
                             raise RenderError(
                                 f"Média visuel du plan {scene_index+1}.{shot_index+1} devenu "
                                 "indisponible : refus d'insérer un fond noir qui tromperait la narration."
@@ -246,15 +260,17 @@ class FilmRenderer:
                     else:
                         kind = (media or {}).get("kind")
                         if source.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
-                            adjustment = await normalize_video(source, segment, width, height, fps, float(shot.get("sourceInSec", 0) or 0), duration, ((shot.get("camera") or {}).get("type") or "none"))
+                            adjustment = await normalize_video(source, segment, width, height, fps, float(shot.get("sourceInSec", 0) or 0), duration, ((shot.get("camera") or {}).get("type") or "none"), **({"strict": True} if prepared else {}))
                             if adjustment: warnings.append(f"Plan {shot.get('id', shot_index+1)} : {adjustment}")
                         elif kind in {"image", "svg", "chart"} or source.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
                             camera = ((shot.get("camera") or {}).get("type") or "none")
                             await normalize_image(source, segment, width, height, fps, duration, camera)
                         elif kind == "video" or source.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"}:
-                            adjustment = await normalize_video(source, segment, width, height, fps, float(shot.get("sourceInSec", 0)), duration, ((shot.get("camera") or {}).get("type") or "none"))
+                            adjustment = await normalize_video(source, segment, width, height, fps, float(shot.get("sourceInSec", 0)), duration, ((shot.get("camera") or {}).get("type") or "none"), **({"strict": True} if prepared else {}))
                             if adjustment: warnings.append(f"Plan {shot.get('id', shot_index+1)} : {adjustment}")
                         else:
+                            if prepared:
+                                raise RenderError("Un plan préparé n’a plus de média visuel valide.")
                             warnings.append(f"Type de média non visuel pour le plan {shot_index+1}.")
                             await self._black(segment, width, height, fps, duration)
                     # Inspect the actual normalized external shot, not search tags.
@@ -262,7 +278,7 @@ class FilmRenderer:
                         shot_probe = await probe_media(str(segment))
                         checked = await inspect_render(segment, shot_probe, duration, False, [], fps)
                         if not checked["passed"]:
-                            if not replace_with_grounded_card(scene, shot):
+                            if prepared or not replace_with_grounded_card(scene, shot):
                                 raise RenderError("Plan défectueux sans remplacement narratif sûr : " + " ".join(checked["issues"]))
                             card = work / f"repair_{scene_index:03d}_{shot_index:03d}.png"
                             render_code_card(card,narration_quote=shot["visualText"],
@@ -278,7 +294,7 @@ class FilmRenderer:
                     _memory(f"scene_{scene_index+1}_shot_{shot_index+1}_done")
                     if progress_callback:
                         await progress_callback(min(78, 18 + int(60 * completed_shots / total_shots)), f"plan {completed_shots}/{total_shots}")
-                if cursor < scene_duration:
+                if not prepared and cursor < scene_duration:
                     if len(segments) > scene_segment_start and segment_shot_ids[-1] is not None:
                         warnings.append(f"Scène {scene_index+1} : fin non couverte, dernier plan prolongé.")
                         previous = segments[-1]
