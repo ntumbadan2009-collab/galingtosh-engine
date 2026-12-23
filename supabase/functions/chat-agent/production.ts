@@ -1,16 +1,13 @@
 import { complete, llmConfig } from "./llm.ts";
 import { execTool, TOOLS, mutateFilm, type Ctx } from "./tools.ts";
 import { researchIssues } from "./research.ts";
-import { auditRhythm } from "./adaptive.ts";
-import { auditGlobalContinuity } from "./global_director.ts";
-import {projectPreferences,PREFERENCE_POLICY} from "./preferences.ts";
 import {finalDeliveryReview} from "./delivery_review.ts";
-import {FOUNDATION_POLICY,auditFoundations} from "./foundations.ts";
-import {DIRECTOR_POLICY,directorDiagnostics,makeDirectorBatches,directorKey,directorReviewState,reviewDirectorBatch,finalSoundDecision} from "./director_intelligence.ts";
-import { summarizeFilm, applyOperation, type Json } from "./film.ts";
+import {auditFoundations} from "./foundations.ts";
+import {makeDirectorBatches,directorKey,directorReviewState,reviewDirectorBatch,finalSoundDecision} from "./director_intelligence.ts";
+import { applyOperation, type Json } from "./film.ts";
 import {montageKey,chooseMontage,applySceneMontage,normalizeMontage} from "./montage.ts";
-import { narrativePreflight,planNarrativeBeats,verifiedVisualEvidence,quotedFromNarration,motionSpecIssues } from "./narrative.ts";
-import { EDITORIAL_DIRECTION, editorialTimelineIssues } from "./editorial.ts";
+import { narrativePreflight } from "./narrative.ts";
+import { editorialTimelineIssues } from "./editorial.ts";
 import { reviewNext } from "./cinematic.ts";
 import { attemptCinematicRepair } from "./cinematic_repair.ts";
 import { CREATIVE_ROLES, nextRole, creativeCall } from "./creative.ts";
@@ -162,9 +159,8 @@ export async function productionTick(admin:any,serviceToken:string,system:string
  const ctx:Ctx={admin,userId:m.user_id,authToken:serviceToken,conversationId:m.conversation_id,projectId:m.project_id,cfg,usage:{input:0,output:0},productionMissionId:m.id};
  const staged=await structuredTick(admin,m,lease,film,ctx,creativeBrief,release);
  if(staged)return staged;
- const voiceAligned=true;
  const reviewKey=await directorKey(film.data,film.version,film.rev);
- const planReady=voiceAligned&&!preflight(film.data,m.target_seconds)&&auditFoundations(film.data).passed;
+ const planReady=!preflight(film.data,m.target_seconds)&&auditFoundations(film.data).passed;
  const batches=planReady?makeDirectorBatches(film.data):[];
  // The rough cut is complete. Real editing happens before independent review.
  // Each content-bound batch is saved at most once unless its footage changes.
